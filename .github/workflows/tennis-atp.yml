@@ -1,0 +1,54 @@
+# Workflow "Agente Tennis ATP" - versione 1 (16/12/2026, scheda 82)
+# Posizione nel repository: .github/workflows/tennis-atp.yml
+# Parte solo a mano: Actions -> Agente Tennis ATP -> Run workflow
+name: Agente Tennis ATP
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Solo prova (non scrive su Notion)?"
+        type: choice
+        options: ["true", "false"]
+        default: "true"
+      solo_gara:
+        description: "Facoltativo: solo i tornei con questo testo nel nome (scrivi solo il valore, es. rome)"
+        default: ""
+      stagioni:
+        description: "Facoltativo: stagioni da leggere (es. 2025,2026). Vuoto = dal 2025 a oggi"
+        default: ""
+
+# un lancio alla volta: due lanci insieme potrebbero scrivere doppioni
+concurrency:
+  group: agente-tennis-atp
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  agente:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Installa il necessario
+        run: pip install -r requirements.txt
+      - name: Legge i risultati e scrive su Notion
+        env:
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          NOTION_DATABASE_ID: ${{ secrets.NOTION_DATABASE_ID }}
+          DRY_RUN: ${{ inputs.dry_run || 'true' }}
+          SOLO_GARA: ${{ inputs.solo_gara }}
+          STAGIONI: ${{ inputs.stagioni }}
+        run: python -u scrape_tennis_atp.py
+      - name: Conserva solo il rapporto (il repo è pubblico e i dati della fonte non vanno ridistribuiti)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rapporto-tennis-atp
+          path: rapporto_tennis_atp.txt
+          if-no-files-found: ignore
