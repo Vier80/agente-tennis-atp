@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Agente Tennis ATP · risultati del singolare maschile -> Notion        versione 0.1 (16/12/2026, scheda 82)
+Agente Tennis ATP · risultati del singolare maschile -> Notion        versione 0.2 (16/12/2026, scheda 82)
 
 CHE COSA FA
   1. Scarica i file CSV di TennisMyLife (stats.tennismylife.org): per ogni stagione uno con i
@@ -21,6 +21,9 @@ COME SI USA (variabili d'ambiente, di norma compilate dal workflow)
   DRY_RUN=false               lancio vero.
   SOLO_GARA=rome              facoltativo: solo i tornei il cui nome contiene questo testo.
   STAGIONI=2025,2026          facoltativo: predefinito dal 2025 all'anno in corso.
+
+NOVITÀ 0.2: livello, superficie e condizioni sono uguali per tutto il torneo (la fonte sbagliava le
+qualificazioni di Winston-Salem 2026, segnate Masters 1000, e di Santiago 2025, segnate cemento).
 
 Fonte dei dati: TennisMyLife, uso personale e non commerciale; vietato ridistribuire i CSV originali.
 """
@@ -63,6 +66,9 @@ STAGIONI = [int(a) for a in re.findall(r"20\d\d", os.getenv("STAGIONI", ""))] \
 
 # ------------------------------------------------------------------ tabelle di traduzione
 LIVELLI = {"G": "Grande Slam", "M": "Masters 1000", "500": "ATP 500", "250": "ATP 250", "F": "ATP Finals"}
+# categoria scritta in calendario_atp.csv -> Livello (il calendario ATP vince sulla fonte)
+LIVELLI_CALENDARIO = {"GS": "Grande Slam", "1000": "Masters 1000", "500": "ATP 500", "250": "ATP 250",
+                      "FIN": "ATP Finals", "UC": "United Cup"}
 ID_UNITED_CUP = "9900"
 ID_ESCLUSI = {"9210": "Laver Cup", "7696": "Next Gen ATP Finals"}      # fuori dal perimetro richiesto
 
@@ -146,7 +152,7 @@ def scarica(nome_file):
     for tentativo in range(4):
         try:
             r = requests.get(url, timeout=60, headers={
-                "User-Agent": "agente-tennis-LA28/0.1 (progetto personale non commerciale; github.com/vier80)"})
+                "User-Agent": "agente-tennis-LA28/0.2 (progetto personale non commerciale; github.com/vier80)"})
             if r.status_code == 404:
                 return None
             if r.ok:
@@ -301,6 +307,33 @@ def completa_noc(incontri):
                 avviso(f"Giocatore senza codice ATP: {i['Player ' + n]} ({i['Torneo']}, {i['Turno']})")
     for nome in sorted(senza):
         avviso(f"NOC mancante nella fonte (colonna vuota): {nome}")
+
+
+def uniforma_tornei(incontri, calendario):
+    """NOVITÀ 0.2 · Un torneo ha un solo livello, una sola superficie e una sola condizione (indoor/outdoor).
+
+    Il livello viene dal calendario ATP; se il torneo non c'è ancora, dal tabellone principale.
+    Superficie e condizioni vengono dal valore più frequente nel tabellone principale.
+    La Coppa Davis resta com'è: ogni sfida si gioca in un posto diverso."""
+    tornei = defaultdict(list)
+    for i in incontri:
+        if not i["Livello"].startswith("Davis"):
+            tornei[i["codice"]].append(i)
+    for gruppo in tornei.values():
+        principali = [i for i in gruppo if i["Fase"] == "Tabellone principale"] or gruppo
+        cal = calendario.get((gruppo[0]["stagione"], gruppo[0]["idc"]))
+        for colonna in ("Livello", "Superficie", "Condizioni"):
+            valori = Counter(i[colonna] for i in principali if i[colonna])
+            giusto = valori.most_common(1)[0][0] if valori else ""
+            if colonna == "Livello" and cal:
+                giusto = LIVELLI_CALENDARIO.get(cal["categoria"], giusto)
+            corretti = Counter()
+            for i in gruppo:
+                if i[colonna] != giusto:
+                    corretti[(i["Fase"], i[colonna] or "vuoto")] += 1
+                    i[colonna] = giusto
+            for (fase, vecchio), n in corretti.items():
+                avviso(f"Corretto {colonna}: {gruppo[0]['Torneo']}, {fase}: «{vecchio}» -> «{giusto}» ({n} incontri)")
 
 
 # ------------------------------------------------------------------ 3. controlli
@@ -504,6 +537,7 @@ def raccogli():
     if not tutti:
         raise RuntimeError("Nessun incontro letto: la fonte è vuota o è cambiata.")
     completa_noc(tutti)
+    uniforma_tornei(tutti, calendario)
     tutti = solo_conclusi(tutti)
     visti, unici = set(), []
     for i in tutti:
@@ -581,7 +615,7 @@ def scrivi_su_notion(incontri):
 
 
 def main():
-    log(f"AGENTE TENNIS ATP 0.1 · {OGGI} · " + ("SOLO PROVA (non scrivo)" if DRY_RUN else "LANCIO VERO"))
+    log(f"AGENTE TENNIS ATP 0.2 · {OGGI} · " + ("SOLO PROVA (non scrivo)" if DRY_RUN else "LANCIO VERO"))
     log(f"Stagioni: {', '.join(map(str, STAGIONI))}\n")
     errori = 0
     try:
