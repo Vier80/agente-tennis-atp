@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Agente Tennis ATP · risultati del singolare maschile -> Notion        versione 0.2 (16/12/2026, scheda 82)
+Agente Tennis ATP · risultati del singolare maschile -> Notion        versione 0.3 (17/12/2026, scheda 82)
 
 CHE COSA FA
   1. Scarica i file CSV di TennisMyLife (stats.tennismylife.org): per ogni stagione uno con i
@@ -24,6 +24,9 @@ COME SI USA (variabili d'ambiente, di norma compilate dal workflow)
 
 NOVITÀ 0.2: livello, superficie e condizioni sono uguali per tutto il torneo (la fonte sbagliava le
 qualificazioni di Winston-Salem 2026, segnate Masters 1000, e di Santiago 2025, segnate cemento).
+
+NOVITÀ 0.3: il database si legge due volte in ordine diverso e le letture si uniscono. Con una lettura sola
+Notion può nascondere qualche riga, e l'agente l'avrebbe riscritta doppia (2 incontri di Davis il 17/12/2026).
 
 Fonte dei dati: TennisMyLife, uso personale e non commerciale; vietato ridistribuire i CSV originali.
 """
@@ -152,7 +155,7 @@ def scarica(nome_file):
     for tentativo in range(4):
         try:
             r = requests.get(url, timeout=60, headers={
-                "User-Agent": "agente-tennis-LA28/0.2 (progetto personale non commerciale; github.com/vier80)"})
+                "User-Agent": "agente-tennis-LA28/0.3 (progetto personale non commerciale; github.com/vier80)"})
             if r.status_code == 404:
                 return None
             if r.ok:
@@ -448,12 +451,16 @@ def controlla_colonne():
     return [o["name"] for o in prop["Livello"]["select"]["options"]]
 
 
-def cerca(filtro):
+PER_ID = {"property": "ID univoco", "direction": "ascending"}
+PER_CREAZIONE = {"timestamp": "created_time", "direction": "ascending"}
+
+
+def cerca(filtro, ordine=PER_ID):
     """Tutte le righe vive che rispettano il filtro, in ordine fisso (lezione della scheda 61 §12)."""
     righe, cursore = {}, None
     while True:
         corpo = {"page_size": 100, "filter": filtro,
-                 "sorts": [{"property": "ID univoco", "direction": "ascending"}]}
+                 "sorts": [ordine]}
         if cursore:
             corpo["start_cursor"] = cursore
         r = notion("POST", f"/databases/{DATABASE_ID}/query", corpo)
@@ -477,8 +484,9 @@ def chiavi_in_notion(livelli):
     filtri = [{"property": "Livello", "select": {"equals": l}} for l in livelli]
     filtri.append({"property": "Livello", "select": {"is_empty": True}})
     ids, impronte = set(), set()
-    for f in filtri:
-        for p in cerca(f):
+    # due letture in ordine diverso: una riga nascosta nella prima compare nella seconda
+    for f, ordine in [(f, o) for o in (PER_ID, PER_CREAZIONE) for f in filtri]:
+        for p in cerca(f, ordine):
             uid = testo_di(p, "ID univoco")
             ids.add(uid)
             pezzi = uid.split("|")
@@ -487,9 +495,13 @@ def chiavi_in_notion(livelli):
     return ids, impronte
 
 
-def esiste(uid):
-    """Domanda diretta a Notion su un solo incontro."""
-    return bool(cerca({"property": "ID univoco", "rich_text": {"equals": uid}}))
+def esiste(i):
+    """Domanda diretta a Notion su un solo incontro: prima per ID univoco, poi per titolo."""
+    uid = i["ID univoco"]
+    if cerca({"property": "ID univoco", "rich_text": {"equals": uid}}):
+        return True
+    stessi = cerca({"property": "Incontro", "title": {"equals": i["Incontro"]}}, PER_CREAZIONE)
+    return any(testo_di(p, "ID univoco") == uid for p in stessi)
 
 
 def scrivi(i):
@@ -514,7 +526,7 @@ def scrivi(i):
             return
         except RispostaIncerta:
             time.sleep(5 + tentativo * 5)
-            if esiste(i["ID univoco"]):                 # la scrittura era riuscita
+            if esiste(i):                 # la scrittura era riuscita
                 return
     raise RuntimeError("scrittura non riuscita dopo 4 tentativi")
 
@@ -596,7 +608,7 @@ def scrivi_su_notion(incontri):
             log(f"Tempo massimo raggiunto: restano {len(nuovi) - n + 1} incontri, rilancia il workflow.")
             break
         try:
-            if doppio_controllo and esiste(i["ID univoco"]):
+            if doppio_controllo and esiste(i):
                 trovate += 1
                 continue
             scrivi(i)
@@ -615,7 +627,7 @@ def scrivi_su_notion(incontri):
 
 
 def main():
-    log(f"AGENTE TENNIS ATP 0.2 · {OGGI} · " + ("SOLO PROVA (non scrivo)" if DRY_RUN else "LANCIO VERO"))
+    log(f"AGENTE TENNIS ATP 0.3 · {OGGI} · " + ("SOLO PROVA (non scrivo)" if DRY_RUN else "LANCIO VERO"))
     log(f"Stagioni: {', '.join(map(str, STAGIONI))}\n")
     errori = 0
     try:
