@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Agente Tennis ATP · risultati del singolare maschile -> Notion        versione 0.3 (17/12/2026, scheda 82)
+Agente Tennis ATP · risultati del singolare maschile -> Notion        versione 0.4 (17/12/2026, scheda 82)
 
 CHE COSA FA
   1. Scarica i file CSV di TennisMyLife (stats.tennismylife.org): per ogni stagione uno con i
@@ -25,8 +25,9 @@ COME SI USA (variabili d'ambiente, di norma compilate dal workflow)
 NOVITÀ 0.2: livello, superficie e condizioni sono uguali per tutto il torneo (la fonte sbagliava le
 qualificazioni di Winston-Salem 2026, segnate Masters 1000, e di Santiago 2025, segnate cemento).
 
-NOVITÀ 0.3: il database si legge due volte in ordine diverso e le letture si uniscono. Con una lettura sola
-Notion può nascondere qualche riga, e l'agente l'avrebbe riscritta doppia (2 incontri di Davis il 17/12/2026).
+NOVITÀ 0.4: Notion risponde a caso da una di due copie del database, e a ognuna può mancare qualche riga.
+L'agente legge 4 volte e unisce le letture; un incontro «nuovo» di un torneo già scritto è segnalato come
+sospetto e NON viene scritto, così non nascono doppioni.
 
 Fonte dei dati: TennisMyLife, uso personale e non commerciale; vietato ridistribuire i CSV originali.
 """
@@ -52,6 +53,8 @@ SITO = "https://stats.tennismylife.org/data/"
 PRIMA_STAGIONE = 2025
 PAUSA = 1.0                 # secondi tra un file e l'altro
 PAUSA_NOTION = 0.35         # secondi tra una scrittura e l'altra (limite di Notion: circa 3 al secondo)
+LETTURE = 4                 # quante volte si legge il database prima di scrivere (vedi NOVITÀ)
+PAUSA_LETTURE = 15          # secondi tra una lettura e l'altra
 TEMPO_MAX_MINUTI = 330      # oltre questo tempo ci si ferma; il lancio successivo riprende da dove era
 LIMITE_NOTION = 10000       # una ricerca dell'API Notion dà al massimo 10.000 righe (regola 11 del README)
 
@@ -155,7 +158,7 @@ def scarica(nome_file):
     for tentativo in range(4):
         try:
             r = requests.get(url, timeout=60, headers={
-                "User-Agent": "agente-tennis-LA28/0.3 (progetto personale non commerciale; github.com/vier80)"})
+                "User-Agent": "agente-tennis-LA28/0.4 (progetto personale non commerciale; github.com/vier80)"})
             if r.status_code == 404:
                 return None
             if r.ok:
@@ -451,16 +454,12 @@ def controlla_colonne():
     return [o["name"] for o in prop["Livello"]["select"]["options"]]
 
 
-PER_ID = {"property": "ID univoco", "direction": "ascending"}
-PER_CREAZIONE = {"timestamp": "created_time", "direction": "ascending"}
-
-
-def cerca(filtro, ordine=PER_ID):
+def cerca(filtro):
     """Tutte le righe vive che rispettano il filtro, in ordine fisso (lezione della scheda 61 §12)."""
     righe, cursore = {}, None
     while True:
         corpo = {"page_size": 100, "filter": filtro,
-                 "sorts": [ordine]}
+                 "sorts": [{"property": "ID univoco", "direction": "ascending"}]}
         if cursore:
             corpo["start_cursor"] = cursore
         r = notion("POST", f"/databases/{DATABASE_ID}/query", corpo)
@@ -484,9 +483,10 @@ def chiavi_in_notion(livelli):
     filtri = [{"property": "Livello", "select": {"equals": l}} for l in livelli]
     filtri.append({"property": "Livello", "select": {"is_empty": True}})
     ids, impronte = set(), set()
-    # due letture in ordine diverso: una riga nascosta nella prima compare nella seconda
-    for f, ordine in [(f, o) for o in (PER_ID, PER_CREAZIONE) for f in filtri]:
-        for p in cerca(f, ordine):
+    for giro, f in [(g, f) for g in range(LETTURE) for f in filtri]:
+        if giro and f is filtri[0]:
+            time.sleep(PAUSA_LETTURE)
+        for p in cerca(f):
             uid = testo_di(p, "ID univoco")
             ids.add(uid)
             pezzi = uid.split("|")
@@ -500,8 +500,15 @@ def esiste(i):
     uid = i["ID univoco"]
     if cerca({"property": "ID univoco", "rich_text": {"equals": uid}}):
         return True
-    stessi = cerca({"property": "Incontro", "title": {"equals": i["Incontro"]}}, PER_CREAZIONE)
+    stessi = cerca({"property": "Incontro", "title": {"equals": i["Incontro"]}})
     return any(testo_di(p, "ID univoco") == uid for p in stessi)
+
+
+def gruppo(uid):
+    """Il «blocco» di incontri che l'agente scrive tutto insieme: il tabellone di un torneo concluso (o tutta la
+    gara a squadre) oppure le sue qualificazioni, che nella fonte possono arrivare in un altro momento."""
+    torneo, turno = uid.split("|")[1:3]
+    return torneo, "qualificazioni" if re.fullmatch(r"Q\d", turno) else "tabellone"
 
 
 def scrivi(i):
@@ -597,7 +604,14 @@ def scrivi_su_notion(incontri):
     livelli = controlla_colonne()
     ids, impronte = chiavi_in_notion(livelli)
     nuovi = [i for i in incontri if i["ID univoco"] not in ids and i["impronta"] not in impronte]
-    log(f"\nRighe già presenti in Notion: {len(ids)} · incontri nuovi: {len(nuovi)}")
+    # Un incontro «nuovo» di un blocco già scritto è sospetto: quasi sempre la riga c'è, ma Notion la nasconde.
+    # Non si scrive, per non creare doppioni. Se manca davvero, si rilancia con il campo solo_gara compilato.
+    blocchi = {gruppo(u) for u in ids if u.count("|") >= 4}
+    sospetti = [] if SOLO_GARA else [i for i in nuovi if gruppo(i["ID univoco"]) in blocchi]
+    nuovi = [i for i in nuovi if i not in sospetti]
+    log(f"\nRighe già presenti in Notion: {len(ids)} · incontri nuovi: {len(nuovi)} · sospetti, non scritti: {len(sospetti)}")
+    for i in sospetti:
+        avviso(f"Sospetto, non scritto (il resto del blocco è già in Notion): {i['Torneo']}, {i['Turno']}, {i['Incontro']}")
     if DRY_RUN:
         return 0
     # Con il database vuoto il doppio controllo riga per riga non serve (e raddoppierebbe i tempi)
@@ -627,7 +641,7 @@ def scrivi_su_notion(incontri):
 
 
 def main():
-    log(f"AGENTE TENNIS ATP 0.3 · {OGGI} · " + ("SOLO PROVA (non scrivo)" if DRY_RUN else "LANCIO VERO"))
+    log(f"AGENTE TENNIS ATP 0.4 · {OGGI} · " + ("SOLO PROVA (non scrivo)" if DRY_RUN else "LANCIO VERO"))
     log(f"Stagioni: {', '.join(map(str, STAGIONI))}\n")
     errori = 0
     try:
